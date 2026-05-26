@@ -1,0 +1,36 @@
+<!--
+  Follow-point BT for formation followers.
+
+  Differences from the stock Nav2 follow_point.xml:
+    - TruncatePath distance set to 0.05 m (stock is 1.0). Followers must arrive
+      AT the formation slot, not stop 1 m short of it. Combined with
+      goal_checker.xy_goal_tolerance=0.10, the effective settle gap is ~0.15 m
+      — about as tight as DWB can hold on a Burger before oscillating.
+    - RateController held at 1 Hz (stock value). Burger max speed is 0.22 m/s,
+      so worst-case replan lag is ~22 cm — acceptable.
+
+  The GoalUpdater subscribes to the "goal_update" topic (PoseStamped) relative
+  to the bt_navigator node's namespace, i.e. /tb3_1/goal_update for tb3_1.
+  formation_controller publishes the follower's formation target there.
+-->
+<root main_tree_to_execute="MainTree">
+  <BehaviorTree ID="MainTree">
+    <PipelineSequence name="NavigateWithReplanning">
+      <RateController hz="1.0">
+        <Sequence>
+          <GoalUpdater input_goal="{goal}" output_goal="{updated_goal}">
+            <ComputePathToPose goal="{updated_goal}" path="{path}" planner_id="GridBased"/>
+          </GoalUpdater>
+          <!-- 0.05 m: follower drives essentially all the way to the target.
+               Combined with goal_checker.xy_goal_tolerance=0.10, the effective
+               "arrival" gap is ~0.15 m. Bigger truncate values made follower
+               settle ~0.30 m short of formation slot. -->
+          <TruncatePath distance="0.05" input_path="{path}" output_path="{truncated_path}"/>
+        </Sequence>
+      </RateController>
+      <KeepRunningUntilFailure>
+        <FollowPath path="{truncated_path}" controller_id="FollowPath"/>
+      </KeepRunningUntilFailure>
+    </PipelineSequence>
+  </BehaviorTree>
+</root>

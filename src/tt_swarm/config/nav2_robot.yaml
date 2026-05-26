@@ -1,0 +1,280 @@
+# Nav2 params shared by all robots. nav2_robot.launch.py wraps every top-level
+# key under the robot's namespace via RewrittenYaml(root_key=robot_name), so
+# all topic names below are RELATIVE — they resolve to /tb3_X/<topic> at runtime.
+#
+# Exception: static_layer.map_topic stays absolute "/map" because the map is
+# shared globally (one map_server in the root namespace).
+#
+# enable_groot_monitoring is forced false: stock Groot uses fixed ports
+# 1666/1667 which collide when multiple bt_navigators run on one machine.
+
+bt_navigator:
+  ros__parameters:
+    use_sim_time: True
+    global_frame: map
+    robot_base_frame: base_footprint
+    odom_topic: odom
+    # 20 ms loop = 50 Hz. Default 10 ms = 100 Hz, which routinely overflows
+    # under three concurrent BT instances + Gazebo on a 4-core laptop and
+    # produces "BT tick rate exceeded" warnings without affecting behavior.
+    # 50 Hz is plenty given controller_frequency = 15 Hz.
+    bt_loop_duration: 20
+    default_server_timeout: 20
+    enable_groot_monitoring: False
+    # default_nav_to_pose_bt_xml is set per-robot via launch arg `bt_xml`:
+    # leader leaves it empty (stock BT), followers point at follow_point_tight.xml.
+    default_nav_to_pose_bt_xml: ""
+    plugin_lib_names:
+      - nav2_compute_path_to_pose_action_bt_node
+      - nav2_compute_path_through_poses_action_bt_node
+      - nav2_smooth_path_action_bt_node
+      - nav2_follow_path_action_bt_node
+      - nav2_spin_action_bt_node
+      - nav2_wait_action_bt_node
+      - nav2_back_up_action_bt_node
+      - nav2_drive_on_heading_bt_node
+      - nav2_clear_costmap_service_bt_node
+      - nav2_is_stuck_condition_bt_node
+      - nav2_goal_reached_condition_bt_node
+      - nav2_goal_updated_condition_bt_node
+      - nav2_globally_updated_goal_condition_bt_node
+      - nav2_is_path_valid_condition_bt_node
+      - nav2_initial_pose_received_condition_bt_node
+      - nav2_reinitialize_global_localization_service_bt_node
+      - nav2_rate_controller_bt_node
+      - nav2_distance_controller_bt_node
+      - nav2_speed_controller_bt_node
+      - nav2_truncate_path_action_bt_node
+      - nav2_truncate_path_local_action_bt_node
+      - nav2_goal_updater_node_bt_node
+      - nav2_recovery_node_bt_node
+      - nav2_pipeline_sequence_bt_node
+      - nav2_round_robin_node_bt_node
+      - nav2_transform_available_condition_bt_node
+      - nav2_time_expired_condition_bt_node
+      - nav2_path_expiring_timer_condition
+      - nav2_distance_traveled_condition_bt_node
+      - nav2_single_trigger_bt_node
+      - nav2_navigate_through_poses_action_bt_node
+      - nav2_navigate_to_pose_action_bt_node
+      - nav2_remove_passed_goals_action_bt_node
+      - nav2_planner_selector_bt_node
+      - nav2_controller_selector_bt_node
+      - nav2_goal_checker_selector_bt_node
+      - nav2_controller_cancel_bt_node
+      - nav2_path_longer_on_approach_bt_node
+      - nav2_wait_cancel_bt_node
+      - nav2_spin_cancel_bt_node
+      - nav2_back_up_cancel_bt_node
+      - nav2_drive_on_heading_cancel_bt_node
+
+controller_server:
+  ros__parameters:
+    use_sim_time: True
+    # 15 Hz is enough for a 0.22 m/s burger and eases CPU pressure when three
+    # controller_server instances run concurrently. Drop further if needed.
+    controller_frequency: 15.0
+    min_x_velocity_threshold: 0.001
+    min_y_velocity_threshold: 0.5
+    min_theta_velocity_threshold: 0.001
+    progress_checker_plugin: "progress_checker"
+    goal_checker_plugins: ["goal_checker"]
+    controller_plugins: ["FollowPath"]
+    progress_checker:
+      plugin: "nav2_controller::SimpleProgressChecker"
+      # follow_point + hybrid corner case: when leader is stationary and
+      # follower has arrived at its formation slot, the BT keeps replanning a
+      # ~0-length path; Gazebo odom is noiseless, so the robot literally does
+      # not move; SimpleProgressChecker resets baseline only on movement, then
+      # fails after movement_time_allowance.
+      #
+      # SimpleProgressChecker source uses `distance > required_movement_radius`,
+      # so setting radius=0 does NOT disable the check (Nav2 source confirmed).
+      # We push movement_time_allowance to 600 s (10 minutes) which is "never"
+      # for our sim while still catching genuine wheel-stuck failures.
+      required_movement_radius: 0.05
+      movement_time_allowance: 600.0
+    goal_checker:
+      plugin: "nav2_controller::SimpleGoalChecker"
+      # Tightened from 0.20 -> 0.10 so follower closes to within ~15 cm of its
+      # formation slot (TruncatePath leaves 5 cm + this 10 cm). At 0.20 the
+      # follower settled ~30 cm short and stopped moving even when the leader
+      # was clearly ahead.
+      xy_goal_tolerance: 0.10
+      yaw_goal_tolerance: 0.40
+      # Non-stateful: re-evaluate on every tick. follow_point's "goal" moves
+      # with the leader, so a stateful "reached and stay reached" decision
+      # causes the follower to stop the first time it touches the slot, then
+      # never re-engage when the leader keeps moving. Non-stateful makes
+      # the controller continuously chase the moving slot.
+      stateful: False
+    FollowPath:
+      plugin: "dwb_core::DWBLocalPlanner"
+      debug_trajectory_details: True
+      min_vel_x: 0.0
+      min_vel_y: 0.0
+      max_vel_x: 0.22
+      max_vel_y: 0.0
+      max_vel_theta: 1.0
+      min_speed_xy: 0.0
+      max_speed_xy: 0.22
+      min_speed_theta: 0.0
+      acc_lim_x: 2.5
+      acc_lim_y: 0.0
+      acc_lim_theta: 3.2
+      decel_lim_x: -2.5
+      decel_lim_y: 0.0
+      decel_lim_theta: -3.2
+      vx_samples: 20
+      vy_samples: 5
+      vtheta_samples: 20
+      sim_time: 1.7
+      linear_granularity: 0.05
+      angular_granularity: 0.025
+      transform_tolerance: 0.2
+      # Mirror controller_server.goal_checker.xy_goal_tolerance so DWB's
+      # internal "switch to rotate-to-goal" transition fires at the same
+      # distance the goal_checker uses.
+      xy_goal_tolerance: 0.10
+      trans_stopped_velocity: 0.25
+      short_circuit_trajectory_evaluation: True
+      stateful: True
+      critics: ["RotateToGoal", "Oscillation", "BaseObstacle", "GoalAlign", "PathAlign", "PathDist", "GoalDist"]
+      BaseObstacle.scale: 0.02
+      PathAlign.scale: 32.0
+      PathAlign.forward_point_distance: 0.1
+      GoalAlign.scale: 24.0
+      GoalAlign.forward_point_distance: 0.1
+      PathDist.scale: 32.0
+      GoalDist.scale: 24.0
+      RotateToGoal.scale: 32.0
+      RotateToGoal.slowing_factor: 5.0
+      RotateToGoal.lookahead_time: -1.0
+
+local_costmap:
+  local_costmap:
+    ros__parameters:
+      update_frequency: 5.0
+      publish_frequency: 2.0
+      global_frame: odom
+      robot_base_frame: base_footprint
+      use_sim_time: True
+      rolling_window: true
+      width: 3
+      height: 3
+      resolution: 0.05
+      # Planner-side "virtual" robot radius. Real TB3 Burger body ~0.105 m.
+      # 0.25 gives the planner ~0.07 m extra padding without touching the
+      # inflation layer (which has its own spawn-in-inflation tradeoff).
+      robot_radius: 0.25
+      plugins: ["obstacle_layer", "inflation_layer"]
+      obstacle_layer:
+        plugin: "nav2_costmap_2d::ObstacleLayer"
+        enabled: True
+        observation_sources: scan
+        scan:
+          topic: scan
+          max_obstacle_height: 2.0
+          clearing: True
+          marking: True
+          data_type: "LaserScan"
+          raytrace_max_range: 3.0
+          obstacle_max_range: 2.5
+      inflation_layer:
+        plugin: "nav2_costmap_2d::InflationLayer"
+        # blocks map: spawn distances to nearest block surface are ≥1.9 m
+        # (verified empirically per formation), so the original spawn-in-
+        # inflation concern that motivated 0.25 m doesn't apply here.
+        # inflation_radius must exceed inscribed_radius (~0.255 m at
+        # robot_radius=0.25), otherwise Nav2 logs:
+        #   "inflation radius ... smaller than the computed inscribed radius"
+        # cost_scaling_factor 3.0 instead of 5.0 so the inflation gradient
+        # actually carries weight out to the boundary — at 5.0 cost decays
+        # fast and the planner still hugs inflation edges.
+        cost_scaling_factor: 3.0
+        inflation_radius: 0.55
+      always_send_full_costmap: True
+
+global_costmap:
+  global_costmap:
+    ros__parameters:
+      update_frequency: 1.0
+      publish_frequency: 1.0
+      global_frame: map
+      robot_base_frame: base_footprint
+      use_sim_time: True
+      # See local_costmap.robot_radius — same rationale (planner-side padding,
+      # leaves inflation_layer alone).
+      robot_radius: 0.25
+      resolution: 0.05
+      track_unknown_space: true
+      plugins: ["static_layer", "obstacle_layer", "inflation_layer"]
+      obstacle_layer:
+        plugin: "nav2_costmap_2d::ObstacleLayer"
+        enabled: True
+        observation_sources: scan
+        scan:
+          topic: scan
+          max_obstacle_height: 2.0
+          clearing: True
+          marking: True
+          data_type: "LaserScan"
+          raytrace_max_range: 3.0
+          obstacle_max_range: 2.5
+      static_layer:
+        plugin: "nav2_costmap_2d::StaticLayer"
+        map_subscribe_transient_local: True
+        map_topic: /map
+      inflation_layer:
+        plugin: "nav2_costmap_2d::InflationLayer"
+        # blocks map: spawn distances to nearest block surface are ≥1.9 m
+        # (verified empirically per formation), so the original spawn-in-
+        # inflation concern that motivated 0.25 m doesn't apply here.
+        # inflation_radius must exceed inscribed_radius (~0.255 m at
+        # robot_radius=0.25), otherwise Nav2 logs:
+        #   "inflation radius ... smaller than the computed inscribed radius"
+        # cost_scaling_factor 3.0 instead of 5.0 so the inflation gradient
+        # actually carries weight out to the boundary — at 5.0 cost decays
+        # fast and the planner still hugs inflation edges.
+        cost_scaling_factor: 3.0
+        inflation_radius: 0.55
+      always_send_full_costmap: True
+
+planner_server:
+  ros__parameters:
+    expected_planner_frequency: 20.0
+    use_sim_time: True
+    planner_plugins: ["GridBased"]
+    GridBased:
+      plugin: "nav2_navfn_planner/NavfnPlanner"
+      # tolerance bumped from 0.5 to 1.2: hybrid mode often pushes follower
+      # goals onto cells near (or just inside) inflated obstacles when leader
+      # squeezes past blocks. With 0.5 the planner returned NO_PATH constantly
+      # and BT failed -> re-seed loop. 1.2 lets it plan to the nearest
+      # reachable cell within 1.2 m of the requested goal.
+      tolerance: 1.2
+      use_astar: false
+      allow_unknown: true
+
+behavior_server:
+  ros__parameters:
+    use_sim_time: True
+    costmap_topic: local_costmap/costmap_raw
+    footprint_topic: local_costmap/published_footprint
+    cycle_frequency: 10.0
+    behavior_plugins: ["spin", "backup", "drive_on_heading", "wait"]
+    spin:
+      plugin: "nav2_behaviors/Spin"
+    backup:
+      plugin: "nav2_behaviors/BackUp"
+    drive_on_heading:
+      plugin: "nav2_behaviors/DriveOnHeading"
+    wait:
+      plugin: "nav2_behaviors/Wait"
+    global_frame: odom
+    robot_base_frame: base_footprint
+    transform_tolerance: 0.1
+    simulate_ahead_time: 2.0
+    max_rotational_vel: 1.0
+    min_rotational_vel: 0.4
+    rotational_acc_lim: 3.2

@@ -1,0 +1,29 @@
+formation_controller:
+  ros__parameters:
+    use_sim_time: true
+    leader_name: tb3_0
+    follower_names:
+      - tb3_1
+      - tb3_2
+    # column | triangle | custom. preset overrides follower_offset_{x,y};
+    # set to 'custom' to use the arrays below verbatim.
+    formation: column
+    follower_offset_x:
+      - -1.0
+      - -2.0
+    follower_offset_y:
+      - 0.0
+      - 0.0
+    drive_leader: true
+    leader_linear_speed: 0.16
+    leader_angular_speed: 0.08
+    control_rate_hz: 20.0
+    max_linear_speed: 0.22
+    max_angular_speed: 1.3
+    distance_tolerance: 0.08
+    kp_linear: 0.65
+    kp_angular: 1.9
+    odom_timeout_sec: 1.0
+    obstacle_slow_distance: 0.55
+    obstacle_stop_distance: 0.28
+    obstacle_turn_gain: 1.0

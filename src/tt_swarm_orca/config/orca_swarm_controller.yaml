@@ -1,0 +1,266 @@
+orca_swarm_controller:
+  ros__parameters:
+    robot_names: ["tb3_0", "tb3_1", "tb3_2"]
+    # Slot offsets in leader frame: x = forward lag (negative = behind leader),
+    # y = lateral (positive = left). Matches tt_swarm formation_controller
+    # convention. Two followers default = column behind leader.
+    follower_offset_x: [-0.6, -1.2]
+    follower_offset_y: [0.0, 0.0]
+
+    control_rate_hz: 20.0
+    # RVO time step auto-syncs to 1 / control_rate_hz inside the node.
+
+    # TB3 burger limits (a bit conservative to give ORCA headroom).
+    max_linear_speed: 0.20
+    max_angular_speed: 1.3
+    robot_radius: 0.20
+
+    # ORCA tuning. The horizon-related knobs were widened from the Phase 5
+    # defaults (2.0 / 3.0) so leader/follower notice pedestrians earlier and
+    # have room to side-step before getting boxed in; with the narrow values
+    # the diff-drive conversion produces "stop and yield" instead of an
+    # executable swerve. Cost: agents react to neighbors farther away,
+    # slightly slower throughput in tight static-only corridors.
+    neighbor_dist: 5.0
+    max_neighbors: 8
+    time_horizon: 4.0
+    time_horizon_obst: 1.0
+
+    # Pref velocity & holonomic->diff.
+    follower_gain: 1.0
+    # Must be <= Nav2 xy_goal_tolerance (0.10 in nav2_robot.yaml) so the leader
+    # arrives inside Nav2's success ring; otherwise Nav2 keeps re-issuing
+    # "Passing new path to controller" forever and the action never succeeds.
+    leader_goal_tolerance: 0.08
+    # After xy is inside leader_goal_tolerance, the leader enters a rotate-in-
+    # place phase to align with the goal yaw. Must be <= Nav2's
+    # yaw_goal_tolerance (0.40 in nav2_robot.yaml). 0.10 rad ≈ 5.7 deg.
+    leader_yaw_tolerance: 0.10
+    # End-of-path crawl floor. The lookahead slowdown formula reaches ~zero in
+    # the last few cm and the leader stalls just outside the goal ring,
+    # never triggering yaw align. min_approach_speed keeps it inching forward
+    # until inside the ring. Tuned to advance >1cm/tick at 20Hz.
+    min_approach_speed: 0.04
+    # Holonomic->diff deadband: below this speed, cmd is forced to zero.
+    # Prevents RVO ~mm/s residuals (e.g. reciprocal avoidance of a settled
+    # neighbor) from being arctan'd into noise direction that saturates the
+    # angular cmd and spins the robot forever.
+    min_command_speed: 0.02
+    # Per-follower settle radius. Within this distance from its formation
+    # slot the follower's cmd_vel is forced to zero. Catches the case where
+    # ORCA outputs a small non-zero velocity even at the slot.
+    follower_settle_radius: 0.08
+    # Runtime formation switch morph speed (m/s). When /orca_swarm_controller/
+    # set_formation updates the target slot, the current slot moves toward it
+    # at this rate, keeping follower pref_vel direction continuous so we
+    # don't get a big lateral jump (e.g. column->triangle = 0.65m laterally).
+    # Set to 0.0 to disable morph (instant jump).
+    slot_morph_rate: 0.4
+    # Costmap-aware follower target clamp. ORCA itself doesn't know static
+    # obstacles, so a triangle/custom lateral offset can place the follower
+    # target inside a wall. Subscribe the leader's global costmap; before
+    # using the trail-mode follower target, shrink |slot_y| in discrete
+    # steps until the footprint is free, then if needed extend lag along the
+    # trail (leader walked those points -> usually free). Final fallback:
+    # stop follower this tick.
+    enable_follower_costmap_clamp: true
+    follower_costmap_topic: /tb3_0/global_costmap/costmap
+    # Reject cells at cost >= 70 (strong inflation, not just inscribed/lethal).
+    # 90 was too permissive: leader can squeak through cost 80-95 cells with
+    # its planned path, but follower with RVO lateral jitter + settle radius
+    # + diff-drive tracking lag drifts off-trail and clips the block (T1
+    # tb3_1 ended -0.106 inside a block whose trail-point passed trust check
+    # at threshold 90). 70 forces extra_lag/rejoin to find a trail segment
+    # genuinely outside the inflation gradient, not just outside lethal.
+    follower_obstacle_cost_threshold: 70
+    # Equal to robot_radius; bigger radius made follower stricter than the
+    # leader that walked the trail.
+    follower_clearance_radius: 0.20
+    follower_lateral_clamp_scales: [1.0, 0.75, 0.5, 0.25, 0.0]
+    follower_extra_lag_step: 0.15
+    # Kept for backwards-compat; the new trail-trust logic returns on the
+    # first extra-lag step, so further steps are not used.
+    follower_max_extra_lag: 0.6
+    # When no clamp option is safe: "unclamped" = use raw trail+lateral
+    # target (keeps follower moving, ORCA handles); "stop" = park follower.
+    follower_clamp_fallback: unclamped
+    # When lateral scale collapses to 0 with |slot_y|>0 (triangle/custom in
+    # an obstacle pinch), target switches from "trail lag point" to "trail
+    # node nearest follower". Approach line then runs roughly perpendicular
+    # to the trail, avoiding corner-cuts through nearby obstacles.
+    follower_trail_project_on_collapse: true
+    # Sample a few cells on (current_pos -> candidate_target) and reject if
+    # any unsafe. Catches the residual "endpoints safe but mid-line cuts
+    # the block" failures that single-point checks miss.
+    follower_target_segment_check: true
+    follower_segment_samples: 8
+    # Persistent-collapse recovery. When a triangle/custom follower stays
+    # at scale=0 (or STOP) for collapse_ticks ticks AND leader has arrived
+    # (locked) or is aligning, walk the trail toward the leader in lag_step
+    # increments looking for a (lag, scale) whose target + approach segment
+    # are both safe. Lets the V-fan recover after the geometry that boxed
+    # the follower in passes, without needing a follower-side planner.
+    # collapse_ticks 40 @ 20Hz = ~2s of persistent collapse before recovery
+    # kicks in (long enough to avoid flicker during brief clamp dips).
+    # Traverse-time safety degrade. When triangle/custom follower can't
+    # find a safe lateral target (all scales + extra_lag rejected), fall
+    # back to the trail-lag point itself (lateral=0, "column" behavior)
+    # instead of STOP. Prevents follower abandonment in long traverses
+    # through narrow obstacle zones. V-fan auto-resumes when geometry
+    # clears. Same trail-trust safety as column mode (T1 verified).
+    follower_triangle_degrade_to_column: true
+    # Column-fallback target = project_nearest(follower) + lookahead
+    # toward leader along trail. 0.30m gives the follower a real carrot
+    # instead of its own projection (which would land inside settle and
+    # freeze cmd_vel at 0). Stepped down to 0 if segment_safe fails;
+    # capped at base_lag so the carrot never overshoots V's nominal lag.
+    follower_column_fallback_lookahead: 0.30
+    # Catch-up override: when follower's actual trail projection lag is
+    # this much greater than its nominal base_lag (= follower has fallen
+    # behind by > threshold meters), skip the lateral+extra_lag loops
+    # and use the trail carrot directly. Without this, extra_lag for
+    # column tb3_2 in long traverses kept pushing target deeper into
+    # the past, follower couldn't catch up, gap grew unbounded
+    # (T1_long: tb3_2 ended 6.3m behind leader).
+    follower_catchup_lag_threshold: 0.50
+    follower_recovery_enable: true
+    follower_recovery_collapse_ticks: 40
+    # 0.06 ≈ trail_min_step (0.05) + slack: each rejoin candidate is the
+    # next adjacent trail node forward, so first-hop segments are tiny and
+    # almost always safe. Bigger steps (0.15) skipped past tight turns
+    # where the chord cut through a block.
+    follower_recovery_lag_step: 0.06
+    # Sticky rejoin: once in rejoin mode, stay there until follower
+    # catches up to base_lag or scale=1.0 succeeds (V reachable). Give
+    # up after this many ticks with no candidate (~3s @ 20Hz).
+    follower_recovery_giveup_ticks: 60
+    # Robot-Conga trail follower (default ON). Each follower's target is a
+    # point lag_distance meters behind the current leader along the path the
+    # leader actually walked, NOT a body-frame offset. Side-effect: slot_x
+    # must be <= 0 in this mode (lag = -slot_x). slot_y is applied as a
+    # lateral offset perpendicular to the local path tangent at the trail
+    # point. Solves the body-frame slot pathology where a leader yaw flip
+    # at the goal sends the slot to a geometrically hard-to-reach side.
+    # Falls back to body-frame slot when the trail isn't long enough yet.
+    use_trail_follower: true
+    trail_min_step: 0.05
+    trail_max_distance: 10.0
+
+    # Phase 4 pedestrian agents. Each name in pedestrian_names gets a
+    # pre-allocated RVO agent with maxSpeed=0 (non-cooperative: the
+    # pedestrian won't yield, robots do all the avoiding). Subscribers
+    # listen on /<name>/pose and /<name>/predicted_vel, matching what
+    # tt_swarm/pedestrian_driver publishes. When data is older than
+    # pedestrian_stale_sec, the agent is parked at the idle spot so it
+    # stops influencing robots (a stale forecast would otherwise have
+    # robots dodging a phantom).
+    pedestrian_names: ["actor_1", "actor_2"]
+    # Pedestrian footprint used by RVO + diagnostics. Keep close to the visual
+    # actor footprint; an earlier 0.40m made contact_dist=0.60m and, together
+    # with the safety shell, made robots back away around 0.8-1.1m.
+    # With robot_radius=0.20 this treats ~0.45m center distance as contact.
+    pedestrian_radius: 0.25
+    pedestrian_stale_sec: 1.0
+    pedestrian_idle_x: 1000.0
+    pedestrian_idle_y: 1000.0
+
+    # Stuck detection + Nav2 replan trigger. When the leader hasn't moved
+    # > stuck_distance_threshold over stuck_time_window_sec while a goal is
+    # active and still far away, re-publish the cached goal on goal_topic.
+    # Nav2 BT receives it, tears down the current FollowPath, and runs a
+    # fresh ComputePathToPose — the planner uses the current costmap (which
+    # includes the pedestrian via scan/obstacle_layer) and routes around.
+    # cooldown prevents bouncing.
+    enable_stuck_replan: true
+    stuck_distance_threshold: 0.05
+    stuck_time_window_sec: 5.0
+    stuck_replan_cooldown_sec: 10.0
+    # Just above leader_goal_tolerance (0.08) so the "stuck just outside the
+    # goal ring" case still triggers replan. Setting this much larger leaves
+    # a dead zone where the leader can be blocked near the goal but Fix B
+    # never fires — that's how P2' regressed.
+    stuck_min_dist_to_goal: 0.15
+    # ORCA emits holonomic velocities; diff-drive TB3 cannot execute lateral
+    # sidesteps. A 35deg in-place gate turned many ORCA nudges into pure spin.
+    # 60deg plus a small crawl component keeps progress during avoidance.
+    inplace_turn_deg: 60.0
+    turning_crawl_min_fraction: 0.20
+    angular_gain: 1.6
+
+    # Unified goal entry: same topic Nav2 consumes, so one RViz "2D Goal Pose"
+    # click both triggers Nav2 planning and feeds the no-path fallback.
+    goal_topic: "/tb3_0/goal_pose"
+
+    # Nav2 path consumption. Empty string disables path mode (pure goal_pose
+    # straight-line, Phase 2). When set, leader pref_vel is pure-pursuit on
+    # this Path topic. nav2_planner publishes the latest plan on
+    # /<robot>/plan with QoS (reliable, volatile, depth 1) by default — we
+    # subscribe with the same QoS to avoid the transient_local mismatch.
+    path_topic: ""
+    leader_lookahead: 0.6
+    path_stale_sec: 5.0
+    # In Nav2 path mode (path_topic non-empty), if no fresh path is available
+    # the leader stops and waits for Nav2 to plan, rather than driving in a
+    # straight line toward goal_pose. Straight-line fallback bypasses the
+    # global costmap and was observed (T1) walking the leader into a block
+    # while the planner returned "failed to create plan". Set true only for
+    # Phase-2 standalone tests with no Nav2.
+    allow_goal_fallback_without_path: false
+
+    # World-frame pose composition: pose_world = spawn ⊕ /<name>/odom.pose.
+    # In tt_swarm sim, libgazebo_ros_diff_drive already starts /tb3_X/odom at
+    # the model's world spawn pose, so odom.pose IS the world pose and the
+    # composition must be identity. Adding spawn here would double-count and
+    # followers would chase phantom slots even at idle.
+    # Only set non-zero if your odom plugin resets the origin to (0,0,0) at
+    # spawn (e.g. a robot you bring in with start-at-zero odom).
+    spawn_x: [0.0, 0.0, 0.0]
+    spawn_y: [0.0, 0.0, 0.0]
+    spawn_yaw: [0.0, 0.0, 0.0]
+
+    # ─── Collision diagnostics (read-only, no control effect) ───
+    # Each tick computes min dist over (robot, pedestrian) pairs. When any
+    # pair drops below collision_diag_warn_dist a one-line WARN is emitted
+    # with: clamp_mode, in_rejoin, target_slot_w, pref/cmd vectors,
+    # angle_pref_to_actor, angle_cmd_to_actor, ped rvo_max_speed, stale.
+    # CONTACT severity uses robot_radius+pedestrian_radius (0.45 by default) -> ERROR.
+    # Use the angle_pref/cmd dimensions to triage:
+    #   pref<30 + cmd<30  -> ORCA didn't try (LP failure / forced target)
+    #   pref<30 + cmd>60  -> ORCA tried but maybe too late
+    #   pref>60 + cmd<30  -> diff-drive conversion broke avoidance
+    #   pref>60 + cmd>60  -> physical contact while ORCA was avoiding
+    # collision_diag_log_every_tick > 0 also samples background min-dist
+    # at that period (useful to confirm the diag itself works on a clean
+    # baseline run with no pedestrians).
+    collision_diag_enable: true
+    collision_diag_warn_dist: 0.75
+    # 20 ticks @ 20Hz = one background line per second per
+    # (robot, actor) pair when dist < collision_diag_bg_dist. Lets us see
+    # the *trend* of min-dist even when never crossing 0.60m. Set 0 to
+    # disable background sampling and only log warn/contact hits.
+    collision_diag_log_every_tick: 20
+    # Background dump only fires when at least one pair is closer than
+    # this distance (meters). Avoids spamming the log when actors are on
+    # the other side of the map. Set huge (e.g. 100.0) to always sample.
+    collision_diag_bg_dist: 1.20
+
+    # Last-resort dynamic-pedestrian cmd safety shell. ORCA, formation slots,
+    # Robot-Conga trail, rejoin, carrot, catchup, and clamp still compute the
+    # nominal command first; this gate only edits the final cmd_vel when an
+    # externally-driven actor is too close or predicted to enter the physical
+    # radius.
+    pedestrian_cmd_safety_enable: true
+    # Last-resort shell only. ORCA should do early yielding; this escape gate
+    # should not make the robot reverse at ~1.1m, but must still fire before
+    # visual contact. With the radii above: contact=0.45m, hard escape ~=0.70m.
+    pedestrian_safety_clearance: 0.25
+    pedestrian_ttc_hard_sec: 0.80
+    pedestrian_ttc_brake_sec: 1.60
+    pedestrian_escape_speed: 0.12
+    # Brake/yield starts at contact+safety_clearance (~0.70m). True reverse
+    # escape is reserved for the near-contact band (~0.53m), so it does not
+    # look afraid at 0.8m but still avoids physical overlap.
+    pedestrian_escape_clearance: 0.08
+    # Control-side consideration range for the shell. Separate from
+    # collision_diag_bg_dist so log sampling never changes control behavior.
+    pedestrian_safety_consider_dist: 1.80

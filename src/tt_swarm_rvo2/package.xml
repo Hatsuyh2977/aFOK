@@ -1,0 +1,14 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>tt_swarm_rvo2</name>
+  <version>0.1.0</version>
+  <description>Vendored RVO2 (ORCA) library, ROS-free pure C++ core for use by ROS2 nodes.</description>
+  <maintainer email="user@example.com">tt_swarm</maintainer>
+  <license>Apache-2.0</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>
